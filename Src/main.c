@@ -1,6 +1,4 @@
 // main.c - DayZ / GoldSrc Sandbox (ps2sdk + gsKit + audsrv)
-// Sin corchetes [] para evitar errores al copiar desde movil.
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,8 +52,8 @@ extern unsigned int size_audsrv_irx;
 #define MAX_ZOMBIES 5
 
 #define SND_RATE    11025
-#define SHOT_LEN    (SND_RATE / 2)
-#define PUMP_LEN    (SND_RATE / 4)
+#define SHOT_LEN    5512
+#define PUMP_LEN    2756
 
 typedef struct { float x, y, z; } V3;
 
@@ -217,3 +215,8 @@ static void audio_init(void)
         float t = (float)i / (float)SND_RATE;
         float env = expf(-t * 11.5f);
         float punch_env = expf(-t * 32.0f);
+        float freq = 165.0f * expf(-t * 18.0f) + 38.0f;
+        float noise, boom, sig;
+        short s;
+
+        seed = seed * 1664525u + 1013904223u;
