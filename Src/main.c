@@ -1,14 +1,18 @@
-// main.c - PS2SDK + gsKit
-// Camara libre en primera persona sobre un piso plano 8x8 (tipo ajedrez).
+// main.c - FPS surf (ps2sdk + gsKit)  ETAPA 2
 //
 // Controles (DualShock):
-//   Stick izquierdo (o cruceta) = caminar / strafe
-//   Stick derecho               = mirar (camara libre, yaw + pitch)
+//   Stick izq (o cruceta) = moverte / strafe
+//   Stick der             = mirar
+//   L1 = saltar   R1 = apuntar   CIRCULO = disparar   CUADRADO = agacharse
+//   START = reaparecer arriba
 //
-// Todo el 3D se hace por software (proyeccion + recorte) y se dibuja
-// con triangulos de gsKit, asi no depende de math3d/draw3d.
+// Fisica: copia de GoldSrc (CS 1.6) con valores de servidor surf:
+//   gravedad 800, accel 10, airaccel 100, friccion 4, salto 45 unidades.
+// Mapa: plataforma alta + 2 rampas de surf en V que bajan 4800 unidades.
+// Todo el 3D es por software (proyeccion + recorte + painter) con triangulos gsKit.
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <math.h>
 #include <kernel.h>
 #include <sifrpc.h>
@@ -18,41 +22,94 @@
 #include <gsKit.h>
 #include <dmaKit.h>
 
-// ---------------- Config ----------------
-#define GRID        8        // 8x8 casillas
-#define TILE        8.0f     // tamano de cada casilla (unidades)
-#define EYE_H       1.7f     // altura de los ojos
-#define NEAR_Z      0.1f     // plano cercano
-#define TAN_HFOV    0.7673f  // tan(37.5 grados) -> FOV horizontal 75
-#define WALK_SPEED  0.16f    // unidades por frame
-#define TURN_SPEED  0.045f   // radianes por frame
-#define PITCH_LIMIT 1.50f    // ~86 grados
-#define DEADZONE    0.20f
+// ================= Fisica GoldSrc =================
+#define GRAVITY    800.0f
+#define MAXSPEED   250.0f
+#define ACCEL      10.0f
+#define AIRACCEL   100.0f   // servidores surf (CS 1.6 normal = 10)
+#define AIRCAP     30.0f
+#define FRICTION   4.0f
+#define STOPSPEED  75.0f
+#define JUMP_V     268.33f  // sqrt(2*800*45)
+#define MAXVEL     3500.0f
+#define DUCK_MUL   0.333f
+#define EYE_STAND  64.0f
+#define EYE_DUCK   28.0f
 
-#define PAD_PORT 0
-#define PAD_SLOT 0
+// ================= Mapa =================
+#define PLAT_Y     900.0f
+#define GAP_HALF   72.0f
+#define RAMP_Z0    -500.0f
+#define RAMP_L     4800.0f
+#define RAMP_W     400.0f
+#define RAMP_SEG   400.0f
+#define RAMP_DESC  0.15f
+#define TILE       1024.0f
+#define GRID       8
 
-#define PI_F 3.14159265f
+// ================= Camara / juego =================
+#define NEAR_Z     1.0f
+#define TURN_RATE  2.8f     // rad/seg
+#define PITCH_LIM  1.50f
+#define FIRE_DELAY 0.85f
+#define PUMP_TRAVEL 4.5f
+#define DEADZONE   0.20f
+#define PAD_PORT   0
+#define PAD_SLOT   0
+#define PBUF       160
 
-// ---------------- Tipos ----------------
 typedef struct { float x, y, z; } V3;
 
 typedef struct {
-    float px, py, pz;          // posicion
-    float fx, fy, fz;          // adelante
-    float rx, ry, rz;          // derecha
-    float ux, uy, uz;          // arriba
-    float f, cx, cy, tx, ty;   // proyeccion
+    float px, py, pz;
+    float fx, fy, fz;
+    float rx, ry, rz;
+    float ux, uy, uz;
+    float f, cx, cy, tx, ty;
 } Cam;
 
-typedef struct { float lx, ly, rx, ry; } Input;
+typedef struct { float lx, ly, rx, ry; unsigned int btn; } Input;
 
-// ---------------- Globales ----------------
+typedef struct { V3 pos, vel; float yaw, pitch, eye; } Player;
+
+typedef struct { float sx[10], sy[10]; int n; float key; u64 color; } Poly;
+
+typedef struct { V3 o, r, c, n, ku, kv; } SurfRamp;
+
+typedef struct { float x0, x1, z0, z1, y; } FloorRect;
+
+typedef struct { float cx, cy, cz, hx, hy, hz; int r, g, b, pump; } GunBox;
+
 static char padBuf[256] __attribute__((aligned(64)));
 static GSGLOBAL *gs;
+static Poly pbuf[PBUF];
+static SurfRamp ramps[2];
+
+static const FloorRect rects[2] = {
+    { -4096.0f, 4096.0f, -2048.0f, 6144.0f, 0.0f },       // piso
+    { -GAP_HALF, GAP_HALF, -500.0f, 0.0f, PLAT_Y }        // plataforma
+};
+
+// ---------------- Vectores ----------------
+static V3 v3(float x, float y, float z) { V3 v; v.x = x; v.y = y; v.z = z; return v; }
+static V3 vadd(V3 a, V3 b) { return v3(a.x + b.x, a.y + b.y, a.z + b.z); }
+static V3 vsub(V3 a, V3 b) { return v3(a.x - b.x, a.y - b.y, a.z - b.z); }
+static V3 vmul(V3 a, float s) { return v3(a.x * s, a.y * s, a.z * s); }
+static float vdot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+static V3 vcross(V3 a, V3 b)
+{
+    return v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
+}
+static V3 vnorm(V3 a)
+{
+    float l = sqrtf(vdot(a, a));
+    if (l < 1.0e-6f) return a;
+    return vmul(a, 1.0f / l);
+}
+static float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 // ---------------- Pad ----------------
-static float dz(int v)
+static float dzone(int v)
 {
     float f = ((float)v - 128.0f) / 128.0f;
     if (fabsf(f) < DEADZONE) return 0.0f;
@@ -67,13 +124,13 @@ static void pad_update(Input *in)
     int st;
 
     in->lx = in->ly = in->rx = in->ry = 0.0f;
+    in->btn = 0;
 
     st = padGetState(PAD_PORT, PAD_SLOT);
     if (st != PAD_STATE_STABLE && st != PAD_STATE_FINDCTP1)
         return;
 
     if (!mode_set) {
-        // Pide modo analogico (DualShock) y lo bloquea
         padSetMainMode(PAD_PORT, PAD_SLOT, PAD_MMODE_DUALSHOCK, PAD_MMODE_LOCK);
         mode_set = 1;
         return;
@@ -83,31 +140,192 @@ static void pad_update(Input *in)
         return;
 
     pressed = 0xffff ^ b.btns;
+    in->btn = pressed;
 
-    // Tipo 7 = DualShock (sticks analogicos validos)
     if ((b.mode >> 4) == 7) {
-        in->lx = dz(b.ljoy_h);
-        in->ly = dz(b.ljoy_v);
-        in->rx = dz(b.rjoy_h);
-        in->ry = dz(b.rjoy_v);
+        in->lx = dzone(b.ljoy_h);
+        in->ly = dzone(b.ljoy_v);
+        in->rx = dzone(b.rjoy_h);
+        in->ry = dzone(b.rjoy_v);
     }
 
-    // Cruceta como respaldo para caminar
     if (pressed & PAD_UP)    in->ly -= 1.0f;
     if (pressed & PAD_DOWN)  in->ly += 1.0f;
     if (pressed & PAD_LEFT)  in->lx -= 1.0f;
     if (pressed & PAD_RIGHT) in->lx += 1.0f;
 
-    if (in->lx > 1.0f) in->lx = 1.0f;
-    if (in->lx < -1.0f) in->lx = -1.0f;
-    if (in->ly > 1.0f) in->ly = 1.0f;
-    if (in->ly < -1.0f) in->ly = -1.0f;
+    in->lx = clampf(in->lx, -1.0f, 1.0f);
+    in->ly = clampf(in->ly, -1.0f, 1.0f);
 }
 
-// ---------------- Recorte ----------------
-// Recorta el poligono contra el plano a*x + b*y + c*z + d >= 0
-static int clip_plane(const V3 *in, int n, V3 *out,
-                      float a, float b, float c, float d)
+// ---------------- Mapa: rampas ----------------
+static void ramp_init(SurfRamp *k, V3 o, V3 c)
+{
+    V3 cn, nr;
+    float det;
+    k->o = o;
+    k->c = c;
+    k->r = v3(0.0f, -RAMP_DESC, 1.0f);
+    k->n = vnorm(vcross(c, k->r));
+    if (k->n.y < 0.0f) k->n = vmul(k->n, -1.0f);
+    cn = vcross(c, k->n);
+    nr = vcross(k->n, k->r);
+    det = vdot(k->r, cn);
+    k->ku = vmul(cn, 1.0f / det);
+    k->kv = vmul(nr, 1.0f / det);
+}
+
+static V3 ramp_point(const SurfRamp *k, float u, float v)
+{
+    return vadd(k->o, vadd(vmul(k->r, u), vmul(k->c, v)));
+}
+
+// ---------------- Fisica ----------------
+static int on_ground(const V3 *p, float vy)
+{
+    int i;
+    if (vy > 180.0f) return 0;
+    for (i = 0; i < 2; i++) {
+        const FloorRect *r = &rects[i];
+        if (p->x >= r->x0 && p->x <= r->x1 && p->z >= r->z0 && p->z <= r->z1) {
+            float d = p->y - r->y;
+            if (d >= -0.1f && d <= 2.0f) return 1;
+        }
+    }
+    return 0;
+}
+
+static void friction(V3 *vel, float dt)
+{
+    float speed = sqrtf(vel->x * vel->x + vel->z * vel->z);
+    float control, drop, ns;
+    if (speed < 0.1f) return;
+    control = speed < STOPSPEED ? STOPSPEED : speed;
+    drop = control * FRICTION * dt;
+    ns = speed - drop;
+    if (ns < 0.0f) ns = 0.0f;
+    ns /= speed;
+    vel->x *= ns;
+    vel->z *= ns;
+}
+
+static void accelerate(V3 *vel, V3 wishdir, float wishspeed, float accel, float cap, float dt)
+{
+    float wishspd = wishspeed > cap ? cap : wishspeed;
+    float cur = vel->x * wishdir.x + vel->z * wishdir.z;
+    float add = wishspd - cur;
+    float as;
+    if (add <= 0.0f) return;
+    as = accel * wishspeed * dt;
+    if (as > add) as = add;
+    vel->x += as * wishdir.x;
+    vel->z += as * wishdir.z;
+}
+
+static void player_reset(Player *p)
+{
+    p->pos = v3(0.0f, PLAT_Y, -300.0f);
+    p->vel = v3(0.0f, 0.0f, 0.0f);
+    p->yaw = 0.0f;
+    p->pitch = 0.0f;
+    p->eye = EYE_STAND;
+}
+
+static void player_move(Player *p, const Input *in, int jump, int duck, float dt)
+{
+    float sy = sinf(p->yaw), cy = cosf(p->yaw);
+    float fmove = -in->ly * 400.0f;
+    float smove = in->lx * 400.0f;
+    float wx = sy * fmove + cy * smove;
+    float wz = cy * fmove - sy * smove;
+    float wishspeed = sqrtf(wx * wx + wz * wz);
+    float maxspd = MAXSPEED * (duck ? DUCK_MUL : 1.0f);
+    V3 wishdir = v3(0.0f, 0.0f, 0.0f);
+    V3 old;
+    float spd3;
+    int ground, i;
+
+    if (wishspeed > 0.001f) { wishdir.x = wx / wishspeed; wishdir.z = wz / wishspeed; }
+    if (wishspeed > maxspd) wishspeed = maxspd;
+
+    ground = on_ground(&p->pos, p->vel.y);
+
+    if (ground && jump) { p->vel.y = JUMP_V; ground = 0; }
+
+    if (!ground) p->vel.y -= GRAVITY * 0.5f * dt;
+
+    if (ground) {
+        p->vel.y = 0.0f;
+        friction(&p->vel, dt);
+        accelerate(&p->vel, wishdir, wishspeed, ACCEL, 1.0e9f, dt);
+    } else {
+        accelerate(&p->vel, wishdir, wishspeed, AIRACCEL, AIRCAP, dt);
+    }
+
+    spd3 = sqrtf(vdot(p->vel, p->vel));
+    if (spd3 > MAXVEL) p->vel = vmul(p->vel, MAXVEL / spd3);
+
+    old = p->pos;
+    p->pos = vadd(p->pos, vmul(p->vel, dt));
+
+    // superficies de surf: se quita la velocidad contra el plano (overbounce 1.0)
+    for (i = 0; i < 2; i++) {
+        const SurfRamp *k = &ramps[i];
+        V3 dn = vsub(p->pos, k->o);
+        float dist = vdot(k->n, dn);
+        if (dist < 0.0f) {
+            float dold = vdot(k->n, vsub(old, k->o));
+            if (dold >= -0.5f) {
+                float u = vdot(dn, k->ku);
+                float v = vdot(dn, k->kv);
+                if (u >= 0.0f && u <= RAMP_L && v >= 0.0f && v <= RAMP_W) {
+                    float back;
+                    p->pos = vadd(p->pos, vmul(k->n, -dist + 0.03f));
+                    back = vdot(p->vel, k->n);
+                    if (back < 0.0f) p->vel = vsub(p->vel, vmul(k->n, back));
+                }
+            }
+        }
+    }
+
+    // pisos horizontales
+    for (i = 0; i < 2; i++) {
+        const FloorRect *r = &rects[i];
+        if (p->pos.x >= r->x0 && p->pos.x <= r->x1 &&
+            p->pos.z >= r->z0 && p->pos.z <= r->z1 &&
+            old.y >= r->y - 0.5f && p->pos.y < r->y) {
+            p->pos.y = r->y;
+            if (p->vel.y < 0.0f) p->vel.y = 0.0f;
+        }
+    }
+
+    if (!on_ground(&p->pos, p->vel.y)) p->vel.y -= GRAVITY * 0.5f * dt;
+}
+
+// ---------------- Camara y recorte ----------------
+static void make_cam(Cam *c, V3 eye, float yaw, float pitch, float th)
+{
+    float sy = sinf(yaw), cy = cosf(yaw), sp = sinf(pitch), cp = cosf(pitch);
+    c->px = eye.x; c->py = eye.y; c->pz = eye.z;
+    c->fx = sy * cp;  c->fy = sp;   c->fz = cy * cp;
+    c->rx = cy;       c->ry = 0.0f; c->rz = -sy;
+    c->ux = -sp * sy; c->uy = cp;   c->uz = -sp * cy;
+    c->cx = gs->Width * 0.5f;
+    c->cy = gs->Height * 0.5f;
+    c->tx = th;
+    c->f = c->cx / th;
+    c->ty = c->cy / c->f;
+}
+
+static void w2c(const Cam *c, V3 w, V3 *o)
+{
+    float dx = w.x - c->px, dy = w.y - c->py, dzz = w.z - c->pz;
+    o->x = dx * c->rx + dy * c->ry + dzz * c->rz;
+    o->y = dx * c->ux + dy * c->uy + dzz * c->uz;
+    o->z = dx * c->fx + dy * c->fy + dzz * c->fz;
+}
+
+static int clip_plane(const V3 *in, int n, V3 *out, float a, float b, float c, float d)
 {
     int i, m = 0;
     for (i = 0; i < n; i++) {
@@ -115,7 +333,6 @@ static int clip_plane(const V3 *in, int n, V3 *out,
         V3 q = in[(i + 1) % n];
         float dp = a * p.x + b * p.y + c * p.z + d;
         float dq = a * q.x + b * q.y + c * q.z + d;
-
         if (dp >= 0.0f) out[m++] = p;
         if ((dp >= 0.0f) != (dq >= 0.0f)) {
             float t = dp / (dp - dq);
@@ -128,91 +345,279 @@ static int clip_plane(const V3 *in, int n, V3 *out,
     return m;
 }
 
-// Dibuja un cuadrilatero del mundo (4 vertices)
-static void draw_world_quad(const Cam *c, const V3 *w, u64 color)
+// cv = 4 vertices en espacio de camara. Devuelve 1 si queda algo visible.
+static int build_poly(const Cam *c, const V3 *cv, u64 color, Poly *o)
 {
     V3 a[16], b[16];
-    float sx[16], sy[16];
     int n = 4, i;
+    float zs = 0.0f;
 
-    // mundo -> espacio de camara
-    for (i = 0; i < 4; i++) {
-        float dx = w[i].x - c->px;
-        float dy = w[i].y - c->py;
-        float dzz = w[i].z - c->pz;
-        a[i].x = dx * c->rx + dy * c->ry + dzz * c->rz;
-        a[i].y = dx * c->ux + dy * c->uy + dzz * c->uz;
-        a[i].z = dx * c->fx + dy * c->fy + dzz * c->fz;
-    }
+    for (i = 0; i < 4; i++) a[i] = cv[i];
 
-    // recorte: cerca, izquierda, derecha, arriba, abajo
-    n = clip_plane(a, n, b, 0.0f, 0.0f, 1.0f, -NEAR_Z);   if (n < 3) return;
-    n = clip_plane(b, n, a, 1.0f, 0.0f, c->tx, 0.0f);     if (n < 3) return;
-    n = clip_plane(a, n, b, -1.0f, 0.0f, c->tx, 0.0f);    if (n < 3) return;
-    n = clip_plane(b, n, a, 0.0f, 1.0f, c->ty, 0.0f);     if (n < 3) return;
-    n = clip_plane(a, n, b, 0.0f, -1.0f, c->ty, 0.0f);    if (n < 3) return;
+    n = clip_plane(a, n, b, 0.0f, 0.0f, 1.0f, -NEAR_Z);  if (n < 3) return 0;
+    n = clip_plane(b, n, a, 1.0f, 0.0f, c->tx, 0.0f);    if (n < 3) return 0;
+    n = clip_plane(a, n, b, -1.0f, 0.0f, c->tx, 0.0f);   if (n < 3) return 0;
+    n = clip_plane(b, n, a, 0.0f, 1.0f, c->ty, 0.0f);    if (n < 3) return 0;
+    n = clip_plane(a, n, b, 0.0f, -1.0f, c->ty, 0.0f);   if (n < 3) return 0;
 
-    // proyeccion a pantalla
     for (i = 0; i < n; i++) {
         float iz = 1.0f / b[i].z;
-        sx[i] = c->cx + c->f * b[i].x * iz;
-        sy[i] = c->cy - c->f * b[i].y * iz;
+        o->sx[i] = c->cx + c->f * b[i].x * iz;
+        o->sy[i] = c->cy - c->f * b[i].y * iz;
+        zs += b[i].z;
     }
+    o->n = n;
+    o->key = zs / (float)n;
+    o->color = color;
+    return 1;
+}
 
-    // abanico de triangulos
-    for (i = 1; i < n - 1; i++) {
-        gsKit_prim_triangle_3d(gs,
-                               sx[0], sy[0], 1,
-                               sx[i], sy[i], 1,
-                               sx[i + 1], sy[i + 1], 1,
-                               color);
+static int push_quad(const Cam *c, V3 q0, V3 q1, V3 q2, V3 q3, u64 col, Poly *arr, int n)
+{
+    V3 cv[4];
+    if (n >= PBUF) return n;
+    w2c(c, q0, &cv[0]);
+    w2c(c, q1, &cv[1]);
+    w2c(c, q2, &cv[2]);
+    w2c(c, q3, &cv[3]);
+    if (build_poly(c, cv, col, &arr[n])) return n + 1;
+    return n;
+}
+
+static int cmp_far_first(const void *pa, const void *pb)
+{
+    float ka = ((const Poly *)pa)->key;
+    float kb = ((const Poly *)pb)->key;
+    return (ka < kb) - (ka > kb);
+}
+
+static void flush_polys(const Poly *p, int n)
+{
+    int k, i;
+    for (k = 0; k < n; k++) {
+        for (i = 1; i < p[k].n - 1; i++) {
+            gsKit_prim_triangle_3d(gs,
+                                   p[k].sx[0], p[k].sy[0], 1,
+                                   p[k].sx[i], p[k].sy[i], 1,
+                                   p[k].sx[i + 1], p[k].sy[i + 1], 1,
+                                   p[k].color);
+        }
     }
 }
 
-// ---------------- Piso 8x8 ----------------
-static void draw_floor(const Cam *c)
+static void rect2d(float x0, float y0, float x1, float y1, u64 col)
 {
-    const u64 colA = GS_SETREG_RGBAQ(0x2E, 0x55, 0x22, 0x80, 0x00);
-    const u64 colB = GS_SETREG_RGBAQ(0x3A, 0x70, 0x2E, 0x80, 0x00);
-    int gx, gz;
+    gsKit_prim_triangle_3d(gs, x0, y0, 1, x1, y0, 1, x1, y1, 1, col);
+    gsKit_prim_triangle_3d(gs, x0, y0, 1, x1, y1, 1, x0, y1, 1, col);
+}
 
+// ---------------- Mundo ----------------
+static void draw_world(const Cam *c)
+{
+    const u64 fa = GS_SETREG_RGBAQ(0x2E, 0x55, 0x22, 0x80, 0x00);
+    const u64 fb = GS_SETREG_RGBAQ(0x3A, 0x70, 0x2E, 0x80, 0x00);
+    const u64 ra = GS_SETREG_RGBAQ(0x4A, 0x6F, 0xA5, 0x80, 0x00);
+    const u64 rb = GS_SETREG_RGBAQ(0x33, 0x50, 0x82, 0x80, 0x00);
+    const u64 pc = GS_SETREG_RGBAQ(0x9A, 0x9A, 0xA2, 0x80, 0x00);
+    int n = 0, gx, gz, i, s, k;
+
+    // capa 1: piso (siempre al fondo, sin ordenar)
     for (gz = 0; gz < GRID; gz++) {
         for (gx = 0; gx < GRID; gx++) {
-            float x0 = ((float)gx - GRID * 0.5f) * TILE;
-            float z0 = ((float)gz - GRID * 0.5f) * TILE;
-            float x1 = x0 + TILE;
-            float z1 = z0 + TILE;
-            V3 q[4];
-
-            q[0].x = x0; q[0].y = 0.0f; q[0].z = z0;
-            q[1].x = x1; q[1].y = 0.0f; q[1].z = z0;
-            q[2].x = x1; q[2].y = 0.0f; q[2].z = z1;
-            q[3].x = x0; q[3].y = 0.0f; q[3].z = z1;
-
-            draw_world_quad(c, q, ((gx + gz) & 1) ? colA : colB);
+            float x0 = -4096.0f + gx * TILE;
+            float z0 = -2048.0f + gz * TILE;
+            n = push_quad(c,
+                          v3(x0, 0.0f, z0), v3(x0 + TILE, 0.0f, z0),
+                          v3(x0 + TILE, 0.0f, z0 + TILE), v3(x0, 0.0f, z0 + TILE),
+                          ((gx + gz) & 1) ? fa : fb, pbuf, n);
         }
     }
+    flush_polys(pbuf, n);
+
+    // capa 2: plataforma + rampas, ordenadas de lejos a cerca
+    n = 0;
+    n = push_quad(c,
+                  v3(-GAP_HALF, PLAT_Y, -500.0f), v3(GAP_HALF, PLAT_Y, -500.0f),
+                  v3(GAP_HALF, PLAT_Y, 0.0f), v3(-GAP_HALF, PLAT_Y, 0.0f), pc, pbuf, n);
+
+    for (k = 0; k < 2; k++) {
+        const SurfRamp *r = &ramps[k];
+        int segs = (int)(RAMP_L / RAMP_SEG);
+        for (i = 0; i < segs; i++) {
+            float u0 = i * RAMP_SEG, u1 = u0 + RAMP_SEG;
+            for (s = 0; s < 2; s++) {
+                float v0 = s * (RAMP_W * 0.5f), v1 = v0 + RAMP_W * 0.5f;
+                n = push_quad(c,
+                              ramp_point(r, u0, v0), ramp_point(r, u1, v0),
+                              ramp_point(r, u1, v1), ramp_point(r, u0, v1),
+                              ((i + s) & 1) ? ra : rb, pbuf, n);
+            }
+        }
+    }
+    qsort(pbuf, n, sizeof(Poly), cmp_far_first);
+    flush_polys(pbuf, n);
+}
+
+// ---------------- Escopeta (cajas) ----------------
+static const GunBox gun[] = {
+    //   cx     cy     cz     hx     hy     hz     r    g    b  pump
+    {  0.0f,  0.0f,   0.0f, 1.7f,  1.9f,  5.5f,  58,  60,  66, 0 },  // receptor
+    {  0.0f,  1.1f,  16.5f, 0.7f,  0.7f, 11.0f,  44,  46,  52, 0 },  // canon
+    {  0.0f, -0.7f,  15.0f, 0.65f, 0.65f, 9.5f,  36,  38,  44, 0 },  // tubo unico
+    {  0.0f, -0.7f,  24.8f, 0.85f, 0.85f, 0.5f,  84,  86,  94, 0 },  // tapa del tubo
+    {  0.0f,  1.1f,  28.0f, 0.8f,  0.8f,  0.5f,  72,  74,  82, 0 },  // boca
+    {  0.0f,  2.1f,  27.2f, 0.18f, 0.45f, 0.3f, 215, 215, 205, 0 },  // mira delantera
+    {  0.0f,  2.2f,  -3.5f, 0.5f,  0.25f, 0.5f,  30,  30,  34, 0 },  // mira trasera
+    {  0.0f, -1.1f,  13.0f, 1.5f,  1.2f,  4.5f, 122,  74,  34, 1 },  // guardamanos (bombeo)
+    {  1.75f, 0.6f,   0.0f, 0.05f, 0.7f,  2.6f,  10,  10,  12, 0 },  // ventana de expulsion
+    {  0.0f, -2.6f,   1.2f, 0.3f,  0.8f,  0.25f, 50,  52,  58, 0 },  // guardamonte frente
+    {  0.0f, -2.6f,  -3.0f, 0.3f,  0.8f,  0.25f, 50,  52,  58, 0 },  // guardamonte atras
+    {  0.0f, -3.35f, -0.9f, 0.3f,  0.25f, 2.4f,  50,  52,  58, 0 },  // guardamonte abajo
+    {  0.0f, -2.5f,  -0.9f, 0.12f, 0.6f,  0.12f,150, 150, 155, 0 },  // gatillo
+    {  0.0f, -4.0f,  -5.5f, 1.0f,  1.8f,  1.3f, 122,  74,  34, 0 },  // empunadura
+    {  0.0f,  0.2f, -11.0f, 1.0f,  1.7f,  5.0f, 122,  74,  34, 0 },  // culata alta
+    {  0.0f, -1.9f, -15.0f, 1.0f,  2.3f,  2.0f, 122,  74,  34, 0 },  // culata baja
+    {  0.0f, -1.5f, -17.2f, 1.05f, 3.2f,  0.3f,  25,  25,  28, 0 }   // almohadilla
+};
+#define GUN_N ((int)(sizeof(gun) / sizeof(gun[0])))
+
+static float vm_ox, vm_oy, vm_oz, vm_ca, vm_sa;
+
+static V3 vm_T(V3 p)
+{
+    return v3(p.x + vm_ox,
+              p.y * vm_ca + p.z * vm_sa + vm_oy,
+              -p.y * vm_sa + p.z * vm_ca + vm_oz);
+}
+
+static V3 vm_R(V3 n)
+{
+    return v3(n.x, n.y * vm_ca + n.z * vm_sa, -n.y * vm_sa + n.z * vm_ca);
+}
+
+static void draw_gun(const Cam *gc, float pump_off, float flash)
+{
+    static const int sg[4][2] = { {1, 1}, {1, -1}, {-1, -1}, {-1, 1} };
+    int n = 0, bi, ax, sgn, q;
+
+    for (bi = 0; bi < GUN_N; bi++) {
+        const GunBox *b = &gun[bi];
+        float c3[3], h3[3];
+        c3[0] = b->cx; c3[1] = b->cy; c3[2] = b->cz;
+        h3[0] = b->hx; h3[1] = b->hy; h3[2] = b->hz;
+        if (b->pump) c3[2] -= pump_off;
+
+        for (ax = 0; ax < 3; ax++) {
+            for (sgn = -1; sgn <= 1; sgn += 2) {
+                float fl[3], nl[3];
+                int a1 = (ax + 1) % 3, a2 = (ax + 2) % 3;
+                V3 fc, nr, cv[4];
+                float sh;
+
+                fl[0] = c3[0]; fl[1] = c3[1]; fl[2] = c3[2];
+                fl[ax] += sgn * h3[ax];
+                nl[0] = nl[1] = nl[2] = 0.0f;
+                nl[ax] = (float)sgn;
+
+                fc = vm_T(v3(fl[0], fl[1], fl[2]));
+                nr = vm_R(v3(nl[0], nl[1], nl[2]));
+                if (vdot(nr, fc) >= 0.0f) continue;   // cara de atras
+
+                for (q = 0; q < 4; q++) {
+                    float p[3];
+                    p[0] = fl[0]; p[1] = fl[1]; p[2] = fl[2];
+                    p[a1] += sg[q][0] * h3[a1];
+                    p[a2] += sg[q][1] * h3[a2];
+                    cv[q] = vm_T(v3(p[0], p[1], p[2]));
+                }
+
+                sh = 0.45f + 0.55f * (nr.x * 0.356f + nr.y * 0.814f - nr.z * 0.458f);
+                if (sh < 0.45f) sh = 0.45f;
+                if (sh > 1.0f) sh = 1.0f;
+
+                if (n < PBUF - 8) {
+                    u64 col = GS_SETREG_RGBAQ((int)(b->r * sh), (int)(b->g * sh),
+                                              (int)(b->b * sh), 0x80, 0x00);
+                    if (build_poly(gc, cv, col, &pbuf[n])) n++;
+                }
+            }
+        }
+    }
+    qsort(pbuf, n, sizeof(Poly), cmp_far_first);
+
+    // fogonazo (se dibuja encima de todo)
+    if (flash > 0.0f) {
+        V3 m = vm_T(v3(0.0f, 1.1f, 29.4f));
+        V3 cv[4];
+        float R;
+
+        R = 7.0f;
+        cv[0] = v3(m.x - R, m.y, m.z); cv[1] = v3(m.x, m.y + R, m.z);
+        cv[2] = v3(m.x + R, m.y, m.z); cv[3] = v3(m.x, m.y - R, m.z);
+        if (build_poly(gc, cv, GS_SETREG_RGBAQ(255, 150, 30, 0x80, 0x00), &pbuf[n])) n++;
+
+        R = 4.8f;
+        cv[0] = v3(m.x - R, m.y - R, m.z); cv[1] = v3(m.x - R, m.y + R, m.z);
+        cv[2] = v3(m.x + R, m.y + R, m.z); cv[3] = v3(m.x + R, m.y - R, m.z);
+        if (build_poly(gc, cv, GS_SETREG_RGBAQ(255, 190, 60, 0x80, 0x00), &pbuf[n])) n++;
+
+        R = 3.2f;
+        cv[0] = v3(m.x - R, m.y, m.z); cv[1] = v3(m.x, m.y + R, m.z);
+        cv[2] = v3(m.x + R, m.y, m.z); cv[3] = v3(m.x, m.y - R, m.z);
+        if (build_poly(gc, cv, GS_SETREG_RGBAQ(255, 240, 120, 0x80, 0x00), &pbuf[n])) n++;
+
+        R = 2.0f;
+        cv[0] = v3(m.x - R, m.y - R, m.z); cv[1] = v3(m.x - R, m.y + R, m.z);
+        cv[2] = v3(m.x + R, m.y + R, m.z); cv[3] = v3(m.x + R, m.y - R, m.z);
+        if (build_poly(gc, cv, GS_SETREG_RGBAQ(255, 255, 230, 0x80, 0x00), &pbuf[n])) n++;
+    }
+    flush_polys(pbuf, n);
+}
+
+// ---------------- HUD ----------------
+static void draw_hud(float ads, float hspeed)
+{
+    float W = (float)gs->Width, H = (float)gs->Height;
+    float cx = W * 0.5f, cy = H * 0.5f;
+    float frac = hspeed / 2000.0f;
+    const u64 green = GS_SETREG_RGBAQ(0, 255, 0, 0x80, 0x00);
+
+    if (ads < 0.5f) {   // mira verde
+        rect2d(cx - 11.0f, cy - 1.0f, cx - 4.0f, cy + 1.0f, green);
+        rect2d(cx + 4.0f, cy - 1.0f, cx + 11.0f, cy + 1.0f, green);
+        rect2d(cx - 1.0f, cy - 11.0f, cx + 1.0f, cy - 4.0f, green);
+        rect2d(cx - 1.0f, cy + 4.0f, cx + 1.0f, cy + 11.0f, green);
+    }
+
+    // barra de velocidad horizontal (llena = 2000 u/s)
+    frac = clampf(frac, 0.0f, 1.0f);
+    rect2d(cx - 102.0f, H - 36.0f, cx + 102.0f, H - 24.0f, GS_SETREG_RGBAQ(20, 20, 24, 0x80, 0x00));
+    rect2d(cx - 100.0f, H - 34.0f, cx - 100.0f + 200.0f * frac, H - 26.0f,
+           GS_SETREG_RGBAQ((int)(255 * frac), (int)(255 * (1.0f - frac)), 40, 0x80, 0x00));
 }
 
 // ---------------- Main ----------------
 int main(void)
 {
     Input in;
-    float px = 0.0f, pz = -(GRID * TILE * 0.5f) + 12.0f;
-    float yaw = 0.0f, pitch = 0.0f;
-    const float half = GRID * TILE * 0.5f - 0.3f;
+    Player pl;
+    float ads = 0.0f, kick = 0.0f, punch = 0.0f, flash = 0.0f;
+    float pump_t = FIRE_DELAY;
+    unsigned int prev_btn = 0;
+    float dt;
     const u64 sky = GS_SETREG_RGBAQ(0x28, 0x6A, 0xB5, 0x80, 0x00);
 
-    // --- IRX del pad (estan en la ROM de la consola) ---
+    ramp_init(&ramps[0], v3(-GAP_HALF, PLAT_Y, RAMP_Z0), v3(-1.0f, 1.5f, 0.0f));
+    ramp_init(&ramps[1], v3(GAP_HALF, PLAT_Y, RAMP_Z0), v3(1.0f, 1.5f, 0.0f));
+
     SifInitRpc(0);
     SifLoadModule("rom0:SIO2MAN", 0, NULL);
     SifLoadModule("rom0:PADMAN", 0, NULL);
     padInit(0);
     padPortOpen(PAD_PORT, PAD_SLOT, padBuf);
 
-    // --- Video ---
     gs = gsKit_init_global();
-    gs->ZBuffering = GS_SETTING_OFF;   // solo piso plano, no hace falta Z
+    gs->ZBuffering = GS_SETTING_OFF;
 
     dmaKit_init(D_CTRL_RELE_OFF, D_CTRL_MFD_OFF, D_CTRL_STS_UNSPEC,
                 D_CTRL_STD_OFF, D_CTRL_RCYC_8, 1 << DMA_CHANNEL_GIF);
@@ -221,55 +626,84 @@ int main(void)
     gsKit_init_screen(gs);
     gsKit_mode_switch(gs, GS_ONESHOT);
 
-    printf("main.elf: camara libre OK (%dx%d)\n", gs->Width, gs->Height);
+    dt = (gs->Mode == GS_MODE_PAL) ? 0.02f : (1.0f / 60.0f);
+    player_reset(&pl);
+
+    printf("fps surf etapa 2 OK (%dx%d)\n", gs->Width, gs->Height);
 
     while (1) {
-        Cam c;
-        float sy, cy, sp, cp, mf, ms, mag;
+        Cam c, gc;
+        V3 eye;
+        float turn, k, th, ang, ph, pump_off, hspeed, tgt_eye;
+        unsigned int edge;
+        int duck;
 
-        // --- Entrada ---
         pad_update(&in);
+        edge = in.btn & ~prev_btn;
+        prev_btn = in.btn;
 
-        yaw   += in.rx * TURN_SPEED;
-        pitch -= in.ry * TURN_SPEED;   // stick arriba = mirar arriba
-        if (pitch > PITCH_LIMIT)  pitch = PITCH_LIMIT;
-        if (pitch < -PITCH_LIMIT) pitch = -PITCH_LIMIT;
-        if (yaw > PI_F)  yaw -= 2.0f * PI_F;
-        if (yaw < -PI_F) yaw += 2.0f * PI_F;
+        if (in.btn & PAD_START) player_reset(&pl);
+        if (pl.pos.y < -1500.0f) player_reset(&pl);
 
-        sy = sinf(yaw);   cy = cosf(yaw);
-        sp = sinf(pitch); cp = cosf(pitch);
+        // --- apuntar ---
+        k = 10.0f * dt; if (k > 1.0f) k = 1.0f;
+        ads += (((in.btn & PAD_R1) ? 1.0f : 0.0f) - ads) * k;
 
-        // --- Caminar (solo en el plano, ignora el pitch) ---
-        mf = -in.ly;   // stick arriba = adelante
-        ms = in.lx;    // stick derecha = derecha
-        mag = sqrtf(mf * mf + ms * ms);
-        if (mag > 1.0f) { mf /= mag; ms /= mag; }
+        // --- mirar ---
+        turn = TURN_RATE * dt * (1.0f - 0.45f * ads);
+        pl.yaw   += in.rx * turn;
+        pl.pitch -= in.ry * turn;
+        pl.pitch = clampf(pl.pitch, -PITCH_LIM, PITCH_LIM);
 
-        px += (sy * mf + cy * ms) * WALK_SPEED;
-        pz += (cy * mf - sy * ms) * WALK_SPEED;
+        // --- agacharse ---
+        duck = (in.btn & PAD_SQUARE) ? 1 : 0;
+        tgt_eye = duck ? EYE_DUCK : EYE_STAND;
+        k = 12.0f * dt; if (k > 1.0f) k = 1.0f;
+        pl.eye += (tgt_eye - pl.eye) * k;
 
-        // no salirse del piso
-        if (px >  half) px =  half;
-        if (px < -half) px = -half;
-        if (pz >  half) pz =  half;
-        if (pz < -half) pz = -half;
+        // --- fisica ---
+        player_move(&pl, &in, (edge & PAD_L1) ? 1 : 0, duck, dt);
 
-        // --- Camara ---
-        c.px = px; c.py = EYE_H; c.pz = pz;
-        c.fx = sy * cp;  c.fy = sp;  c.fz = cy * cp;
-        c.rx = cy;       c.ry = 0.0f; c.rz = -sy;
-        c.ux = -sp * sy; c.uy = cp;  c.uz = -sp * cy;
+        // --- disparo (balas infinitas) ---
+        if (pump_t < FIRE_DELAY) pump_t += dt;
+        if ((in.btn & PAD_CIRCLE) && pump_t >= FIRE_DELAY) {
+            pump_t = 0.0f;
+            kick = 1.0f;
+            punch += 0.08f;
+            flash = 0.07f;
+        }
+        k = 9.0f * dt; if (k > 1.0f) k = 1.0f;
+        kick -= kick * k;
+        k = 5.0f * dt; if (k > 1.0f) k = 1.0f;
+        punch -= punch * k;
+        if (flash > 0.0f) flash -= dt;
 
-        c.cx = gs->Width  * 0.5f;
-        c.cy = gs->Height * 0.5f;
-        c.f  = c.cx / TAN_HFOV;
-        c.tx = TAN_HFOV;
-        c.ty = c.cy / c.f;
+        // --- bombeo de la escopeta ---
+        ph = pump_t / FIRE_DELAY; if (ph > 1.0f) ph = 1.0f;
+        pump_off = 0.0f;
+        if (ph > 0.25f && ph <= 0.5f) pump_off = (ph - 0.25f) * 4.0f * PUMP_TRAVEL;
+        else if (ph > 0.5f && ph < 0.75f) pump_off = (0.75f - ph) * 4.0f * PUMP_TRAVEL;
 
-        // --- Dibujo ---
+        // --- camara ---
+        eye = v3(pl.pos.x, pl.pos.y + pl.eye, pl.pos.z);
+        th = 1.0f + (0.72f - 1.0f) * ads;
+        make_cam(&c, eye, pl.yaw, clampf(pl.pitch + punch, -1.55f, 1.55f), th);
+        make_cam(&gc, eye, 0.0f, 0.0f, 1.0f);   // el arma usa FOV fijo
+
+        ang = kick * 0.13f;
+        vm_ca = cosf(ang);
+        vm_sa = sinf(ang);
+        vm_ox = 7.5f * (1.0f - ads);
+        vm_oy = -7.5f + 4.5f * ads + kick * 0.4f;
+        vm_oz = 20.0f - ads * 1.0f - kick * 2.0f;
+
+        hspeed = sqrtf(pl.vel.x * pl.vel.x + pl.vel.z * pl.vel.z);
+
+        // --- dibujo ---
         gsKit_clear(gs, sky);
-        draw_floor(&c);
+        draw_world(&c);
+        draw_gun(&gc, pump_off, flash);
+        draw_hud(ads, hspeed);
         gsKit_queue_exec(gs);
         gsKit_sync_flip(gs);
     }
