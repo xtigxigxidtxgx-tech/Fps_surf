@@ -1,5 +1,5 @@
 EE_BIN = main.elf
-EE_OBJS = main.o
+EE_OBJS = Src/main.o
 
 GSKIT ?= $(PS2DEV)/gsKit
 
