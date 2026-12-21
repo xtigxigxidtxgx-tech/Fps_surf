@@ -1,10 +1,15 @@
-// main.c - FPS surf (ps2sdk + gsKit)  ETAPA 2 + AUDIO USB
+// main.c - FPS surf (ps2sdk + gsKit)  ETAPA 2
 //
 // Controles (DualShock):
 //   Stick izq (o cruceta) = moverte / strafe
 //   Stick der             = mirar
 //   L1 = apuntar   R1 = disparar   X = saltar   CIRCULO = agacharse
 //   START = reaparecer arriba
+//
+// Fisica: copia de GoldSrc (CS 1.6) con valores de servidor surf:
+//   gravedad 800, accel 10, airaccel 100, friccion 4, salto 45 unidades.
+// Mapa: plataforma alta + 2 rampas de surf en V que bajan 4800 unidades.
+// Todo el 3D es por software (proyeccion + recorte + painter) con triangulos gsKit.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -82,7 +87,7 @@ static GSGLOBAL *gs;
 static Poly pbuf[PBUF];
 static SurfRamp ramps[2];
 
-// ================= Audio ADPCM =================
+// ================= Audio USB =================
 static audsrv_adpcm_t sfx_shotgun;
 static int sfx_loaded = 0;
 
@@ -92,19 +97,14 @@ static void init_audio_usb(void)
     long sz;
     void *buf;
 
-    // Parches para cargar IRX desde rom0 y acceso USB
     sbv_patch_enable_lmb();
     sbv_patch_disable_prefix_check();
 
-    // Modulos USB
     SifLoadModule("rom0:USBD", 0, NULL);
     SifLoadModule("rom0:USBHDFSD", 0, NULL);
-
-    // Modulos de sonido
     SifLoadModule("rom0:LIBSD", 0, NULL);
     SifLoadModule("rom0:AUDSRV", 0, NULL);
 
-    // Esperar brevemente a que monte el pendrive
     nopdelay();
     nopdelay();
 
@@ -351,6 +351,3 @@ static void player_move(Player *p, const Input *in, int jump, int duck, float dt
 }
 
 // ---------------- Camara y recorte ----------------
-static void make_cam(Cam *c, V3 eye, float yaw, float pitch, float th)
-{
-    float sy = sinf(yaw), cy = cosf(yaw), sp = sinf(pitch), cp = cosf(pitch);
