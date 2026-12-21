@@ -3,7 +3,7 @@
 // Controles (DualShock):
 //   Stick izq (o cruceta) = moverte / strafe
 //   Stick der             = mirar
-//   L1 = saltar   R1 = apuntar   CIRCULO = disparar   CUADRADO = agacharse
+//   L1 = apuntar   R1 = disparar   X = saltar   CIRCULO = agacharse
 //   START = reaparecer arriba
 //
 // Fisica: copia de GoldSrc (CS 1.6) con valores de servidor surf:
@@ -78,7 +78,7 @@ typedef struct { V3 o, r, c, n, ku, kv; } SurfRamp;
 
 typedef struct { float x0, x1, z0, z1, y; } FloorRect;
 
-typedef struct { float cx, cy, cz, hx, hy, hz; int r, g, b, pump; } GunBox;
+typedef struct { int cyl; float cx, cy, cz, hx, hy, hz; int r, g, b, pump; } GunBox;
 
 static char padBuf[256] __attribute__((aligned(64)));
 static GSGLOBAL *gs;
@@ -458,28 +458,75 @@ static void draw_world(const Cam *c)
     flush_polys(pbuf, n);
 }
 
-// ---------------- Escopeta (cajas) ----------------
+// ---------------- Escopeta (cubitos + canon redondo) ----------------
+// Se dibuja en orden fijo de lejos a cerca (la camara siempre la ve igual) y se
+// descartan las caras traseras. No hace falta ordenar ni usar Z-buffer.
 static const GunBox gun[] = {
-    //   cx     cy     cz     hx     hy     hz     r    g    b  pump
-    {  0.0f,  0.0f,   0.0f, 1.7f,  1.9f,  5.5f,  58,  60,  66, 0 },  // receptor
-    {  0.0f,  1.1f,  16.5f, 0.7f,  0.7f, 11.0f,  44,  46,  52, 0 },  // canon
-    {  0.0f, -0.7f,  15.0f, 0.65f, 0.65f, 9.5f,  36,  38,  44, 0 },  // tubo unico
-    {  0.0f, -0.7f,  24.8f, 0.85f, 0.85f, 0.5f,  84,  86,  94, 0 },  // tapa del tubo
-    {  0.0f,  1.1f,  28.0f, 0.8f,  0.8f,  0.5f,  72,  74,  82, 0 },  // boca
-    {  0.0f,  2.1f,  27.2f, 0.18f, 0.45f, 0.3f, 215, 215, 205, 0 },  // mira delantera
-    {  0.0f,  2.2f,  -3.5f, 0.5f,  0.25f, 0.5f,  30,  30,  34, 0 },  // mira trasera
-    {  0.0f, -1.1f,  13.0f, 1.5f,  1.2f,  4.5f, 122,  74,  34, 1 },  // guardamanos (bombeo)
-    {  1.75f, 0.6f,   0.0f, 0.05f, 0.7f,  2.6f,  10,  10,  12, 0 },  // ventana de expulsion
-    {  0.0f, -2.6f,   1.2f, 0.3f,  0.8f,  0.25f, 50,  52,  58, 0 },  // guardamonte frente
-    {  0.0f, -2.6f,  -3.0f, 0.3f,  0.8f,  0.25f, 50,  52,  58, 0 },  // guardamonte atras
-    {  0.0f, -3.35f, -0.9f, 0.3f,  0.25f, 2.4f,  50,  52,  58, 0 },  // guardamonte abajo
-    {  0.0f, -2.5f,  -0.9f, 0.12f, 0.6f,  0.12f,150, 150, 155, 0 },  // gatillo
-    {  0.0f, -4.0f,  -5.5f, 1.0f,  1.8f,  1.3f, 122,  74,  34, 0 },  // empunadura
-    {  0.0f,  0.2f, -11.0f, 1.0f,  1.7f,  5.0f, 122,  74,  34, 0 },  // culata alta
-    {  0.0f, -1.9f, -15.0f, 1.0f,  2.3f,  2.0f, 122,  74,  34, 0 },  // culata baja
-    {  0.0f, -1.5f, -17.2f, 1.05f, 3.2f,  0.3f,  25,  25,  28, 0 }   // almohadilla
+    //  cil   cx     cy      cz     hx     hy     hz     r    g    b  pump
+    // tubo cargador (unico) + tapa
+    {  0,  0.0f, -0.9f,  15.0f, 0.65f, 0.65f, 9.5f,   36,  38,  44, 0 },
+    {  0,  0.0f, -0.9f,  24.8f, 0.85f, 0.85f, 0.5f,   84,  86,  94, 0 },
+    // guardamanos de madera (se mueve al bombear)
+    {  0,  0.0f, -1.3f,  13.0f, 1.5f,  1.1f,  4.5f,  122,  74,  34, 1 },
+    // abrazaderas canon-tubo
+    {  0,  0.0f,  0.075f, 9.0f, 0.5f,  0.275f,0.6f,   70,  72,  80, 0 },
+    {  0,  0.0f,  0.075f,15.5f, 0.5f,  0.275f,0.6f,   70,  72,  80, 0 },
+    {  0,  0.0f,  0.075f,21.5f, 0.5f,  0.275f,0.6f,   70,  72,  80, 0 },
+    // canon redondo largo + anillo de la boca (hx = radio, hz = mitad del largo)
+    {  1,  0.0f,  1.1f,  17.0f, 0.75f, 0.0f, 12.0f,   44,  46,  52, 0 },
+    {  1,  0.0f,  1.1f,  29.3f, 0.95f, 0.0f,  0.4f,   96,  98, 106, 0 },
+    // mira delantera
+    {  0,  0.0f,  2.05f, 26.0f, 0.25f, 0.25f, 0.6f,   70,  72,  80, 0 },
+    {  0,  0.0f,  2.55f, 26.5f, 0.15f, 0.25f, 0.15f, 235, 235, 200, 0 },
+    // receptor + cresta superior
+    {  0,  0.0f,  0.0f,   0.0f, 1.7f,  1.9f,  5.5f,   58,  60,  66, 0 },
+    {  0,  0.0f,  2.05f, -0.5f, 0.9f,  0.15f, 4.5f,   40,  42,  48, 0 },
+    // mira trasera (dos cubitos)
+    {  0, -0.45f, 2.35f, -3.5f, 0.15f, 0.3f,  0.4f,   30,  30,  34, 0 },
+    {  0,  0.45f, 2.35f, -3.5f, 0.15f, 0.3f,  0.4f,   30,  30,  34, 0 },
+    // cartuchos en el costado (rojo + base de laton)
+    {  0, -1.9f,  0.95f, -3.3f, 0.2f,  0.35f, 0.45f, 200,  40,  40, 0 },
+    {  0, -1.9f,  0.95f, -1.9f, 0.2f,  0.35f, 0.45f, 200,  40,  40, 0 },
+    {  0, -1.9f,  0.95f, -0.5f, 0.2f,  0.35f, 0.45f, 200,  40,  40, 0 },
+    {  0, -1.9f,  0.35f, -3.3f, 0.2f,  0.25f, 0.45f, 200, 170,  60, 0 },
+    {  0, -1.9f,  0.35f, -1.9f, 0.2f,  0.25f, 0.45f, 200, 170,  60, 0 },
+    {  0, -1.9f,  0.35f, -0.5f, 0.2f,  0.25f, 0.45f, 200, 170,  60, 0 },
+    // tornillos
+    {  0, -1.75f,-0.9f,   3.5f, 0.08f, 0.2f,  0.2f,  160, 160, 168, 0 },
+    {  0, -1.75f, 0.9f,   3.5f, 0.08f, 0.2f,  0.2f,  160, 160, 168, 0 },
+    // guardamonte + gatillo
+    {  0,  0.0f, -2.6f,   1.2f, 0.3f,  0.8f,  0.25f,  50,  52,  58, 0 },
+    {  0,  0.0f, -2.6f,  -3.0f, 0.3f,  0.8f,  0.25f,  50,  52,  58, 0 },
+    {  0,  0.0f, -3.35f, -0.9f, 0.3f,  0.25f, 2.4f,   50,  52,  58, 0 },
+    {  0,  0.0f, -2.5f,  -0.9f, 0.12f, 0.6f,  0.12f, 150, 150, 155, 0 },
+    // mango cuadrado
+    {  0,  0.0f, -3.9f,  -5.5f, 1.1f,  2.0f,  1.4f,  122,  74,  34, 0 },
+    // culata (sin cajas superpuestas)
+    {  0,  0.0f, -3.0f, -14.95f,1.0f,  1.5f,  1.95f, 122,  74,  34, 0 },
+    {  0,  0.0f,  0.2f, -11.45f,1.0f,  1.7f,  5.45f, 122,  74,  34, 0 },
+    {  0,  0.0f, -1.3f, -17.2f, 1.05f, 3.2f,  0.3f,   25,  25,  28, 0 }
 };
 #define GUN_N ((int)(sizeof(gun) / sizeof(gun[0])))
+
+#define PI_F      3.14159265f
+#define CYL_SIDES 10
+static float cyl_c[CYL_SIDES + 1], cyl_s[CYL_SIDES + 1];
+static float cyl_mc[CYL_SIDES], cyl_ms[CYL_SIDES];
+
+static void cyl_init(void)
+{
+    int i;
+    for (i = 0; i <= CYL_SIDES; i++) {
+        float a = 2.0f * PI_F * (float)i / (float)CYL_SIDES;
+        cyl_c[i] = cosf(a);
+        cyl_s[i] = sinf(a);
+    }
+    for (i = 0; i < CYL_SIDES; i++) {
+        float a = 2.0f * PI_F * ((float)i + 0.5f) / (float)CYL_SIDES;
+        cyl_mc[i] = cosf(a);
+        cyl_ms[i] = sinf(a);
+    }
+}
 
 static float vm_ox, vm_oy, vm_oz, vm_ca, vm_sa;
 
@@ -495,59 +542,99 @@ static V3 vm_R(V3 n)
     return v3(n.x, n.y * vm_ca + n.z * vm_sa, -n.y * vm_sa + n.z * vm_ca);
 }
 
-static void draw_gun(const Cam *gc, float pump_off, float flash)
+// Una cara del arma: descarta si mira para atras, sombrea y recorta.
+static int push_face(const Cam *gc, int n, V3 fcl, V3 nl, const V3 *p, int r, int g, int b)
+{
+    V3 fc, nr, cv[4];
+    float sh;
+    int q;
+
+    if (n >= PBUF - 8) return n;
+    fc = vm_T(fcl);
+    nr = vm_R(nl);
+    if (vdot(nr, fc) >= 0.0f) return n;
+
+    for (q = 0; q < 4; q++) cv[q] = vm_T(p[q]);
+
+    sh = 0.45f + 0.55f * (nr.x * 0.356f + nr.y * 0.814f - nr.z * 0.458f);
+    if (sh < 0.45f) sh = 0.45f;
+    if (sh > 1.0f) sh = 1.0f;
+
+    if (build_poly(gc, cv, GS_SETREG_RGBAQ((int)(r * sh), (int)(g * sh), (int)(b * sh), 0x80, 0x00),
+                   &pbuf[n]))
+        return n + 1;
+    return n;
+}
+
+static int add_box(const Cam *gc, int n, float cx, float cy, float cz,
+                   float hx, float hy, float hz, int r, int g, int b)
 {
     static const int sg[4][2] = { {1, 1}, {1, -1}, {-1, -1}, {-1, 1} };
-    int n = 0, bi, ax, sgn, q;
+    float c3[3], h3[3];
+    int ax, sgn, q;
 
-    for (bi = 0; bi < GUN_N; bi++) {
-        const GunBox *b = &gun[bi];
-        float c3[3], h3[3];
-        c3[0] = b->cx; c3[1] = b->cy; c3[2] = b->cz;
-        h3[0] = b->hx; h3[1] = b->hy; h3[2] = b->hz;
-        if (b->pump) c3[2] -= pump_off;
+    c3[0] = cx; c3[1] = cy; c3[2] = cz;
+    h3[0] = hx; h3[1] = hy; h3[2] = hz;
 
-        for (ax = 0; ax < 3; ax++) {
-            for (sgn = -1; sgn <= 1; sgn += 2) {
-                float fl[3], nl[3];
-                int a1 = (ax + 1) % 3, a2 = (ax + 2) % 3;
-                V3 fc, nr, cv[4];
-                float sh;
+    for (ax = 0; ax < 3; ax++) {
+        for (sgn = -1; sgn <= 1; sgn += 2) {
+            float fl[3], nl[3];
+            int a1 = (ax + 1) % 3, a2 = (ax + 2) % 3;
+            V3 p[4];
 
-                fl[0] = c3[0]; fl[1] = c3[1]; fl[2] = c3[2];
-                fl[ax] += sgn * h3[ax];
-                nl[0] = nl[1] = nl[2] = 0.0f;
-                nl[ax] = (float)sgn;
+            fl[0] = c3[0]; fl[1] = c3[1]; fl[2] = c3[2];
+            fl[ax] += sgn * h3[ax];
+            nl[0] = nl[1] = nl[2] = 0.0f;
+            nl[ax] = (float)sgn;
 
-                fc = vm_T(v3(fl[0], fl[1], fl[2]));
-                nr = vm_R(v3(nl[0], nl[1], nl[2]));
-                if (vdot(nr, fc) >= 0.0f) continue;   // cara de atras
-
-                for (q = 0; q < 4; q++) {
-                    float p[3];
-                    p[0] = fl[0]; p[1] = fl[1]; p[2] = fl[2];
-                    p[a1] += sg[q][0] * h3[a1];
-                    p[a2] += sg[q][1] * h3[a2];
-                    cv[q] = vm_T(v3(p[0], p[1], p[2]));
-                }
-
-                sh = 0.45f + 0.55f * (nr.x * 0.356f + nr.y * 0.814f - nr.z * 0.458f);
-                if (sh < 0.45f) sh = 0.45f;
-                if (sh > 1.0f) sh = 1.0f;
-
-                if (n < PBUF - 8) {
-                    u64 col = GS_SETREG_RGBAQ((int)(b->r * sh), (int)(b->g * sh),
-                                              (int)(b->b * sh), 0x80, 0x00);
-                    if (build_poly(gc, cv, col, &pbuf[n])) n++;
-                }
+            for (q = 0; q < 4; q++) {
+                float t[3];
+                t[0] = fl[0]; t[1] = fl[1]; t[2] = fl[2];
+                t[a1] += sg[q][0] * h3[a1];
+                t[a2] += sg[q][1] * h3[a2];
+                p[q] = v3(t[0], t[1], t[2]);
             }
+            n = push_face(gc, n, v3(fl[0], fl[1], fl[2]), v3(nl[0], nl[1], nl[2]), p, r, g, b);
         }
     }
-    qsort(pbuf, n, sizeof(Poly), cmp_far_first);
+    return n;
+}
+
+// Cilindro a lo largo de Z (canon redondo)
+static int add_cyl(const Cam *gc, int n, float cx, float cy, float cz,
+                   float rad, float hl, int r, int g, int b)
+{
+    int k;
+    for (k = 0; k < CYL_SIDES; k++) {
+        V3 p[4];
+        V3 nl = v3(cyl_mc[k], cyl_ms[k], 0.0f);
+        V3 fcl = v3(cx + nl.x * rad, cy + nl.y * rad, cz);
+
+        p[0] = v3(cx + rad * cyl_c[k],     cy + rad * cyl_s[k],     cz - hl);
+        p[1] = v3(cx + rad * cyl_c[k],     cy + rad * cyl_s[k],     cz + hl);
+        p[2] = v3(cx + rad * cyl_c[k + 1], cy + rad * cyl_s[k + 1], cz + hl);
+        p[3] = v3(cx + rad * cyl_c[k + 1], cy + rad * cyl_s[k + 1], cz - hl);
+        n = push_face(gc, n, fcl, nl, p, r, g, b);
+    }
+    return n;
+}
+
+static void draw_gun(const Cam *gc, float pump_off, float flash)
+{
+    int n = 0, i;
+
+    for (i = 0; i < GUN_N; i++) {
+        const GunBox *b = &gun[i];
+        float cz = b->cz - (b->pump ? pump_off : 0.0f);
+        if (b->cyl)
+            n = add_cyl(gc, n, b->cx, b->cy, cz, b->hx, b->hz, b->r, b->g, b->b);
+        else
+            n = add_box(gc, n, b->cx, b->cy, cz, b->hx, b->hy, b->hz, b->r, b->g, b->b);
+    }
 
     // fogonazo (se dibuja encima de todo)
     if (flash > 0.0f) {
-        V3 m = vm_T(v3(0.0f, 1.1f, 29.4f));
+        V3 m = vm_T(v3(0.0f, 1.1f, 30.4f));
         V3 cv[4];
         float R;
 
@@ -609,6 +696,7 @@ int main(void)
 
     ramp_init(&ramps[0], v3(-GAP_HALF, PLAT_Y, RAMP_Z0), v3(-1.0f, 1.5f, 0.0f));
     ramp_init(&ramps[1], v3(GAP_HALF, PLAT_Y, RAMP_Z0), v3(1.0f, 1.5f, 0.0f));
+    cyl_init();
 
     SifInitRpc(0);
     SifLoadModule("rom0:SIO2MAN", 0, NULL);
@@ -629,7 +717,7 @@ int main(void)
     dt = (gs->Mode == GS_MODE_PAL) ? 0.02f : (1.0f / 60.0f);
     player_reset(&pl);
 
-    printf("fps surf etapa 2 OK (%dx%d)\n", gs->Width, gs->Height);
+    printf("fps surf etapa 3 OK (%dx%d)\n", gs->Width, gs->Height);
 
     while (1) {
         Cam c, gc;
@@ -647,7 +735,7 @@ int main(void)
 
         // --- apuntar ---
         k = 10.0f * dt; if (k > 1.0f) k = 1.0f;
-        ads += (((in.btn & PAD_R1) ? 1.0f : 0.0f) - ads) * k;
+        ads += (((in.btn & PAD_L1) ? 1.0f : 0.0f) - ads) * k;
 
         // --- mirar ---
         turn = TURN_RATE * dt * (1.0f - 0.45f * ads);
@@ -656,17 +744,17 @@ int main(void)
         pl.pitch = clampf(pl.pitch, -PITCH_LIM, PITCH_LIM);
 
         // --- agacharse ---
-        duck = (in.btn & PAD_SQUARE) ? 1 : 0;
+        duck = (in.btn & PAD_CIRCLE) ? 1 : 0;
         tgt_eye = duck ? EYE_DUCK : EYE_STAND;
         k = 12.0f * dt; if (k > 1.0f) k = 1.0f;
         pl.eye += (tgt_eye - pl.eye) * k;
 
         // --- fisica ---
-        player_move(&pl, &in, (edge & PAD_L1) ? 1 : 0, duck, dt);
+        player_move(&pl, &in, (edge & PAD_CROSS) ? 1 : 0, duck, dt);
 
         // --- disparo (balas infinitas) ---
         if (pump_t < FIRE_DELAY) pump_t += dt;
-        if ((in.btn & PAD_CIRCLE) && pump_t >= FIRE_DELAY) {
+        if ((in.btn & PAD_R1) && pump_t >= FIRE_DELAY) {
             pump_t = 0.0f;
             kick = 1.0f;
             punch += 0.08f;
