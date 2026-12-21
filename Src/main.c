@@ -195,7 +195,7 @@ static void audio_init(void)
 {
     struct audsrv_fmt_t fmt;
     int i, ret;
-    unsigned int seed = 0x12345678u;
+    unsigned int seed = 305419896u;
     float phase = 0.0f, lp = 0.0f;
 
     sbv_patch_enable_lmb();
