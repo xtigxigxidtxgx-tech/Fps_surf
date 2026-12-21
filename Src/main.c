@@ -330,3 +330,4 @@ static void zombies_update(Player *pl, float dt)
         if (z->hurt_t > 0.0f) z->hurt_t -= dt;
 
         dx = pl->pos.x - z->pos.x;
+        dz = pl->pos.z - z->pos.z;
