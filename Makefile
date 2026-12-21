@@ -1,17 +1,18 @@
-EE_BIN = main.elf
-EE_OBJS = Src/main.o
+EE_BIN = demo.elf
+EE_OBJS = src/main.o
 
-GSKIT ?= $(PS2DEV)/gsKit
-
-EE_CFLAGS += -O2 -Wall
-EE_INCS += -I$(GSKIT)/include
-EE_LDFLAGS += -L$(GSKIT)/lib
-EE_LIBS = -lgskit -ldmakit -lpad -lpatches -lm -lc -lkernel
+EE_CFLAGS = -O2 -G0 -Wall
+EE_LDFLAGS = -lgraph -lpad -lmath3d -lc -lkernel
 
 all: $(EE_BIN)
 
-clean:
-	rm -f $(EE_BIN) $(EE_OBJS)
+$(EE_BIN): $(EE_OBJS)
+	$(EE_CC) $(EE_CFLAGS) $(EE_OBJS) -o $@ $(EE_LDFLAGS)
 
-include $(PS2SDK)/samples/Makefile.pref
-include $(PS2SDK)/samples/Makefile.eeglobal
+src/%.o: src/%.c
+	$(EE_CC) $(EE_CFLAGS) -c $< -o $@
+
+clean:
+	rm -f $(EE_OBJS) $(EE_BIN)
+
+.PHONY: all clean
