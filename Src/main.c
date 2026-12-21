@@ -1,17 +1,10 @@
 // main.c - FPS Surf + Ambientacion DayZ (ps2sdk + gsKit + audsrv)
 // 100% Procedural: Cero archivos externos (.png, .wav, .ttf)
-//
-// Controles:
-//   Stick Izq / Cruceta = Mover / Strafe
-//   Stick Der           = Mirar
-//   R1 = Disparar (impulso fisico + casquillo + sonido)
-//   L1 = Apuntar (ADS)
-//   X  = Saltar  |  CIRCULO = Agacharse
-//   START = Menu de Pausa / Cheats  |  SELECT = Activar/Desactivar Noclip
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <malloc.h>
 #include <math.h>
 #include <kernel.h>
 #include <sifrpc.h>
@@ -35,9 +28,9 @@
 #define DUCK_MUL    0.35f
 #define EYE_STAND   64.0f
 #define EYE_DUCK    28.0f
-#define SHOT_KICK   340.0f   // Impulso fisico de la escopeta
+#define SHOT_KICK   340.0f
 
-// ================= Mapa DayZ / Surf (120x120m en unidades GoldSrc) =================
+// ================= Mapa DayZ / Surf =================
 #define MAP_HALF    3200.0f
 #define TILE        400.0f
 #define GRID        16
@@ -59,6 +52,7 @@
 #define TUBE_SEGS   14
 
 typedef struct { float x, y, z; } V3;
+typedef struct { float x, y, z, u, v; } V5;
 
 typedef struct {
     float px, py, pz;
@@ -69,7 +63,6 @@ typedef struct {
 } Cam;
 
 typedef struct { float lx, ly, rx, ry; unsigned int btn; } Input;
-
 typedef struct { V3 pos, vel; float yaw, pitch, eye; } Player;
 
 typedef struct {
@@ -82,7 +75,7 @@ typedef struct {
 typedef struct { V3 o, r, c, n, ku, kv; float len, wid; } SurfRamp;
 typedef struct { float x0, x1, z0, z1, y; } FloorRect;
 typedef struct { int cyl; float cx, cy, cz, hx, hy, hz; int r, g, b, pump; } GunBox;
-typedef struct { int active; V3 pos, vel; float rot, life; } Shell;
+typedef struct { int active; V3 pos, vel; float life; } Shell;
 typedef struct { float x, z, h, phase; int flower; } GrassTuft;
 
 static char padBuf[256] __attribute__((aligned(64)));
@@ -103,7 +96,6 @@ static int opt_noclip = 0;
 static int opt_lowgrav = 0;
 static float world_time = 0.0f;
 
-// Tubo curvo real (centro, radio, inicio Z, largo Z)
 static const float TUBE_CX = 520.0f;
 static const float TUBE_CY = 260.0f;
 static const float TUBE_RAD = 220.0f;
@@ -125,7 +117,7 @@ static V3 vnorm(V3 a) {
 }
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
-// ---------------- Audio Procedural (audsrv, 0 archivos externos) ----------------
+// ---------------- Audio Procedural (audsrv) ----------------
 enum { SND_SHOT = 0, SND_PUMP, SND_JUMP, SND_STEP, SND_CLICK, SND_COUNT };
 static short *snd_buf[SND_COUNT];
 static int snd_len[SND_COUNT];
@@ -137,10 +129,7 @@ static void audio_init(void)
     int i, s;
 
     if (SifLoadModule("rom0:LIBSD", 0, NULL) < 0) return;
-    if (SifLoadModule("rom0:AUDSRV", 0, NULL) < 0) {
-        // Si no esta en rom0, continuamos sin bloquear el juego
-        return;
-    }
+    if (SifLoadModule("rom0:AUDSRV", 0, NULL) < 0) return;
     if (audsrv_init() != 0) return;
 
     fmt.bits = 16;
@@ -149,7 +138,6 @@ static void audio_init(void)
     audsrv_set_format(&fmt);
     audsrv_set_volume(MAX_VOLUME);
 
-    // 0: Disparo de escopeta (ruido filtrado + golpe grave + cola)
     snd_len[SND_SHOT] = 22050 / 3;
     snd_buf[SND_SHOT] = (short *)malloc(snd_len[SND_SHOT] * sizeof(short));
     if (snd_buf[SND_SHOT]) {
@@ -164,7 +152,6 @@ static void audio_init(void)
         }
     }
 
-    // 1: Bombeo de escopeta (doble clack metalico)
     snd_len[SND_PUMP] = 22050 / 5;
     snd_buf[SND_PUMP] = (short *)malloc(snd_len[SND_PUMP] * sizeof(short));
     if (snd_buf[SND_PUMP]) {
@@ -176,7 +163,6 @@ static void audio_init(void)
         }
     }
 
-    // 2: Salto (barrido grave -> medio)
     snd_len[SND_JUMP] = 22050 / 8;
     snd_buf[SND_JUMP] = (short *)malloc(snd_len[SND_JUMP] * sizeof(short));
     if (snd_buf[SND_JUMP]) {
@@ -188,7 +174,6 @@ static void audio_init(void)
         }
     }
 
-    // 3: Paso en pasto
     snd_len[SND_STEP] = 22050 / 14;
     snd_buf[SND_STEP] = (short *)malloc(snd_len[SND_STEP] * sizeof(short));
     if (snd_buf[SND_STEP]) {
@@ -199,7 +184,6 @@ static void audio_init(void)
         }
     }
 
-    // 4: Clic de menu
     snd_len[SND_CLICK] = 22050 / 25;
     snd_buf[SND_CLICK] = (short *)malloc(snd_len[SND_CLICK] * sizeof(short));
     if (snd_buf[SND_CLICK]) {
@@ -224,9 +208,10 @@ static void play_snd(int id)
 
 static void audio_feed(void)
 {
-    int chunk = 736; // ~1 frame a 60fps en 22050Hz mono
+    int chunk = 736;
+    int rem;
     if (!audio_ok || snd_cur < 0) return;
-    int rem = snd_len[snd_cur] - snd_pos;
+    rem = snd_len[snd_cur] - snd_pos;
     if (rem <= 0) { snd_cur = -1; return; }
     if (rem < chunk) chunk = rem;
     audsrv_play_audio((const char *)&snd_buf[snd_cur][snd_pos], chunk * sizeof(short));
@@ -239,7 +224,6 @@ static void textures_init(void)
 {
     int x, y;
 
-    // 1. Pasto opaco estilo DayZ (128x128, RGB 38, 72, 27 + ruido)
     tex_grass.Width = 128;
     tex_grass.Height = 128;
     tex_grass.PSM = GS_PSM_CT32;
@@ -254,16 +238,14 @@ static void textures_init(void)
             int r = 38 + ruido;
             int g = 72 + (ruido * 3) / 2;
             int b = 27 + (ruido / 2);
-            // Pequenas briznas mas oscuras o claras
             if ((rand() % 100) < 7) { r -= 8; g -= 12; b -= 5; }
             if ((rand() % 100) < 5) { r += 10; g += 14; b += 4; }
             tex_grass.Mem[y * 128 + x] = GS_SETREG_RGBAQ(r, g, b, 0x80, 0x00);
         }
     }
     gsKit_texture_upload(gs, &tex_grass);
-    free(tex_grass.Mem); // Liberamos RAM principal, ya vive en VRAM
+    free(tex_grass.Mem);
 
-    // 2. Hormigon / cemento con juntas de losa (64x64)
     tex_conc.Width = 64;
     tex_conc.Height = 64;
     tex_conc.PSM = GS_PSM_CT32;
@@ -275,7 +257,6 @@ static void textures_init(void)
         for (x = 0; x < 64; x++) {
             int n = (rand() % 14) - 7;
             int base = 128 + n;
-            // Juntas oscuras estilo losas de hormigon
             if (x == 0 || y == 0 || x == 32 || y == 32) base -= 32;
             else if (x == 1 || y == 1 || x == 33 || y == 33) base += 12;
             tex_conc.Mem[y * 64 + x] = GS_SETREG_RGBAQ(base, base + 2, base + 4, 0x80, 0x00);
@@ -292,3 +273,40 @@ static float dzone(int v)
     return (fabsf(f) < DEADZONE) ? 0.0f : f;
 }
 
+static void pad_update(Input *in)
+{
+    static int mode_set = 0;
+    struct padButtonStatus b;
+    unsigned int pressed;
+    int st;
+
+    in->lx = in->ly = in->rx = in->ry = 0.0f;
+    in->btn = 0;
+
+    st = padGetState(PAD_PORT, PAD_SLOT);
+    if (st != PAD_STATE_STABLE && st != PAD_STATE_FINDCTP1) return;
+
+    if (!mode_set) {
+        padSetMainMode(PAD_PORT, PAD_SLOT, PAD_MMODE_DUALSHOCK, PAD_MMODE_LOCK);
+        mode_set = 1;
+        return;
+    }
+
+    if (padRead(PAD_PORT, PAD_SLOT, &b) == 0) return;
+
+    pressed = 0xffff ^ b.btns;
+    in->btn = pressed;
+
+    if ((b.mode >> 4) == 7) {
+        in->lx = dzone(b.ljoy_h);
+        in->ly = dzone(b.ljoy_v);
+        in->rx = dzone(b.rjoy_h);
+        in->ry = dzone(b.rjoy_v);
+    }
+
+    if (pressed & PAD_UP)    in->ly -= 1.0f;
+    if (pressed & PAD_DOWN)  in->ly += 1.0f;
+    if (pressed & PAD_LEFT)  in->lx -= 1.0f;
+    if (pressed & PAD_RIGHT) in->lx += 1.0f;
+
+    in->lx = clampf(in->lx, -1.0f, 1.0f);
