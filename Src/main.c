@@ -16,6 +16,11 @@
 #include <gsKit.h>
 #include <dmaKit.h>
 
+extern unsigned char freesd_irx[];
+extern unsigned int size_freesd_irx;
+extern unsigned char audsrv_irx[];
+extern unsigned int size_audsrv_irx;
+
 // ================= Fisica GoldSrc =================
 #define GRAVITY     800.0f
 #define MAXSPEED    250.0f
@@ -54,8 +59,8 @@
 
 // ================= Audio Sintetizado =================
 #define SND_RATE    11025
-#define SHOT_LEN    (SND_RATE / 2)   // 0.50s escopetazo
-#define PUMP_LEN    (SND_RATE / 4)   // 0.25s bombeo
+#define SHOT_LEN    (SND_RATE / 2)
+#define PUMP_LEN    (SND_RATE / 4)
 
 typedef struct { float x, y, z; } V3;
 
@@ -88,28 +93,22 @@ static int audio_ok = 0;
 static SurfRamp ramps[2];
 static Zombie zombies[MAX_ZOMBIES];
 
-// Bloques de concreto estilo mapa de prueba
 static const Box boxes[] = {
-    // x0, x1, y0, y1, z0, z1, r, g, b
     { -320.0f, -140.0f,   0.0f, 110.0f,  520.0f,  720.0f, 132, 134, 138 },
     {  480.0f,  680.0f,   0.0f, 180.0f,  950.0f, 1150.0f, 126, 128, 132 },
     { -950.0f, -650.0f,   0.0f,  90.0f, -450.0f, -250.0f, 138, 140, 144 },
     {  750.0f, 1150.0f,   0.0f, 130.0f, -650.0f, -450.0f, 130, 132, 136 },
     { -220.0f,  220.0f,   0.0f, 220.0f, 1550.0f, 1750.0f, 120, 122, 126 },
-    // Plataforma conectada a la rampa de surf
     {  140.0f,  420.0f,   0.0f, 240.0f,  450.0f,  850.0f, 136, 138, 142 }
 };
 #define NUM_BOXES ((int)(sizeof(boxes) / sizeof(boxes[0])))
 
-// Tuneles octogonales huecos (podes caminar por adentro!)
 static const Tube tubes[] = {
-    // cx, cy, cz, len, r_in, r_out
-    { 540.0f, 95.0f, 650.0f, 420.0f, 76.0f, 95.0f },
+    {  540.0f, 95.0f,  650.0f, 420.0f, 76.0f, 95.0f },
     { -520.0f, 85.0f, 1100.0f, 360.0f, 68.0f, 85.0f }
 };
 #define NUM_TUBES ((int)(sizeof(tubes) / sizeof(tubes[0])))
 
-// Rocas poligonales dispersas en el pasto
 static const Rock rocks[] = {
     { -180.0f, 0.0f,  260.0f, 38.0f, 34.0f, 112, 114, 118 },
     {  260.0f, 0.0f,  310.0f, 52.0f, 46.0f, 106, 108, 112 },
@@ -147,20 +146,18 @@ static void audio_init(void)
     float phase = 0.0f, lp = 0.0f;
 
     sbv_patch_enable_lmb();
-    if (SifLoadModule("rom0:LIBSD", 0, NULL) < 0) return;
-    if (SifLoadModule("rom0:AUDSRV", 0, NULL) < 0) return;
+    SifExecModuleBuffer(freesd_irx, size_freesd_irx, 0, NULL, &ret);
+    SifExecModuleBuffer(audsrv_irx, size_audsrv_irx, 0, NULL, &ret);
 
     if (audsrv_init() != 0) return;
 
     fmt.bits = 16;
     fmt.freq = SND_RATE;
     fmt.channels = 2;
-    ret = audsrv_set_format(&fmt);
-    if (ret < 0) return;
+    if (audsrv_set_format(&fmt) < 0) return;
 
     audsrv_set_volume(MAX_VOLUME);
 
-    // Sintetizar escopetazo: golpe grave + ruido blanco filtrado con decaimiento
     for (i = 0; i < SHOT_LEN; i++) {
         float t = (float)i / (float)SND_RATE;
         float env = expf(-t * 11.5f);
@@ -171,7 +168,7 @@ static void audio_init(void)
 
         seed = seed * 1664525u + 1013904223u;
         noise = ((float)((seed >> 16) & 0x7FFF) / 16384.0f) - 1.0f;
-        lp += 0.35f * (noise - lp); // filtro pasa-bajos para dar cuerpo
+        lp += 0.35f * (noise - lp);
 
         phase += (2.0f * 3.14159265f * freq) / (float)SND_RATE;
         boom = sinf(phase) * punch_env * 0.85f;
@@ -185,7 +182,6 @@ static void audio_init(void)
         snd_shot[i * 2 + 1] = s;
     }
 
-    // Sintetizar bombeo metalico (chick-chack)
     for (i = 0; i < PUMP_LEN; i++) {
         float t = (float)i / (float)SND_RATE;
         float e1 = (t < 0.08f) ? expf(-t * 45.0f) : 0.0f;
@@ -265,10 +261,11 @@ static void pad_update(Input *in)
 static u64 fog_color(int r, int g, int b, float dist)
 {
     float f = (dist - FOG_START) / (FOG_END - FOG_START);
+    int fr, fg, fb;
     f = clampf(f, 0.0f, 1.0f);
-    int fr = (int)(r + (FOG_R - r) * f);
-    int fg = (int)(g + (FOG_G - g) * f);
-    int fb = (int)(b + (FOG_B - b) * f);
+    fr = (int)(r + (FOG_R - r) * f);
+    fg = (int)(g + (FOG_G - g) * f);
+    fb = (int)(b + (FOG_B - b) * f);
     return GS_SETREG_RGBAQ(fr, fg, fb, 0x80, 0x00);
 }
 
@@ -323,3 +320,13 @@ static void zombies_update(Player *pl, float dt)
 {
     int i, j;
     for (i = 0; i < MAX_ZOMBIES; i++) {
+        Zombie *z = &zombies[i];
+        float dx, dz, dist, spd;
+
+        if (!z->active) {
+            zombie_spawn(z, pl->pos, i);
+            continue;
+        }
+        if (z->hurt_t > 0.0f) z->hurt_t -= dt;
+
+        dx = pl->pos.x - z->pos.x;
